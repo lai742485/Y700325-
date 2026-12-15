@@ -2567,18 +2567,18 @@ static void fg_gen4_post_profile_load(struct fg_gen4_chip *chip)
  * driver normally skips reloading when the SRAM profile already matches
  * the DT blob (force_load_profile is not set).
  *
- * Guard: only scale when the current NOM_CAP looks like a per-cell
- * value (< FG_PARALLEL_NOM_CAP_THRESHOLD_MAH). This makes the override
- * idempotent: if NOM_CAP was already scaled on a previous boot (SRAM
- * retained across a warm reboot), it is left alone instead of being
- * doubled again.
+ * Guard: only write when NOM_CAP is not already the pack nominal
+ * (6550 mAh; the per-cell profile derives 3588, and 3588x2=7176 was
+ * 9.6% over the real 6550 pack). Idempotent: SRAM is
+ * retained across a warm reboot, so a previous 7176 is also corrected;
+ * 6550 is left alone.
  *
  * When the override is applied, the SDAM learned capacity is also reset
  * to the corrected nominal via fg_gen4_store_learned_capacity() so
  * capacity learning re-converges from the pack total instead of the
  * old (wrong, per-cell) learned value.
  */
-#define FG_PARALLEL_NOM_CAP_THRESHOLD_MAH	5000
+#define FG_Y700_PACK_NOM_CAP_MAH	6550
 
 static void fg_gen4_apply_parallel_nom_cap(struct fg_gen4_chip *chip)
 {
@@ -2604,13 +2604,13 @@ static void fg_gen4_apply_parallel_nom_cap(struct fg_gen4_chip *chip)
 	}
 
 	/* Already a pack total (scaled on a previous boot)? Leave it. */
-	if (nom_cap_mah >= FG_PARALLEL_NOM_CAP_THRESHOLD_MAH) {
+	if (nom_cap_mah == FG_Y700_PACK_NOM_CAP_MAH) {
 		pr_info("Y700 FG: NOM_CAP already %d mAh (pack total), skip scaling\n",
 			nom_cap_mah);
 		return;
 	}
 
-	scaled_mah = nom_cap_mah * chip->dt.parallel_cells;
+	scaled_mah = FG_Y700_PACK_NOM_CAP_MAH;
 	buf[0] = scaled_mah & 0xff;
 	buf[1] = (scaled_mah >> 8) & 0xff;
 	rc = fg_sram_write(fg, NOM_CAP_WORD, NOM_CAP_OFFSET, buf, 2,
