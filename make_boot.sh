@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 用法: ./make_boot.sh <新内核Image> [基础boot镜像] [输出boot镜像]
 # 作用: 把新内核换进 boot 镜像 (magiskboot unpack -> 替换 kernel -> repack)
+# 注意: 输出 boot 头 cmdline 强制 androidboot.selinux=enforcing, 基础镜像的 permissive 不带出
 # 基础镜像查找顺序:
 #   1) $BOOT_BASE 环境变量
 #   2) 仓库外同级 kernel_build/boot_pack_clean/boot_clean.img (本机开发环境)
@@ -56,6 +57,27 @@ cp -f "$IMG" kernel
 
 echo "[3/3] 重打包 -> $OUT"
 magiskboot repack "$BASE" "$OUT" >/dev/null
+
+echo "[4/4] boot 头 cmdline 强制 SELinux enforcing (基础镜像带 permissive 会恢复出厂卡重启)"
+python3 - "$OUT" <<'PYEOF'
+import re, struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+assert data[:8] == b"ANDROID!", "not a boot image"
+hv = struct.unpack_from("<I", data, 40)[0]
+fields = [(44, 1536)] if hv >= 3 else [(64, 512), (608, 1024)]
+texts = [bytes(data[o:o+n]).split(b"\x00")[0].decode(errors="replace") for o, n in fields]
+if any("androidboot.selinux=" in t for t in texts):
+    texts = [re.sub(r"androidboot\.selinux=\S+", "androidboot.selinux=enforcing", t) for t in texts]
+else:
+    texts[0] = (texts[0] + " androidboot.selinux=enforcing").strip()
+for (o, n), t in zip(fields, texts):
+    b = t.encode()
+    assert len(b) < n, "cmdline too long for header field"
+    data[o:o+n] = b + b"\x00" * (n - len(b))
+open(path, "wb").write(data)
+print("      cmdline:", " ".join(t for t in texts if t))
+PYEOF
 
 echo
 echo "完成: $OUT"
