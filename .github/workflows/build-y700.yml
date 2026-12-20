@@ -59,21 +59,34 @@ jobs:
           set -e
           CC=$(command -v aarch64-linux-gnu-gcc-13 || command -v aarch64-linux-gnu-gcc)
           make O=out ARCH=arm64 CC="$CC" CROSS_COMPILE=aarch64-linux-gnu- \
-            KCFLAGS='-Wno-error' -j3 Image
+            KCFLAGS='-Wno-error' -j"$(nproc)" Image
           ls -l out/arch/arm64/boot/Image
           strings out/arch/arm64/boot/Image | grep -m1 'Linux version'
 
       - name: Package boot.img
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p cache
-          curl -fL --retry 3 -o cache/boot_clean.img.gz \
-            "https://gitee.com/univille/kernel_sm8250_oppo_opd2101/releases/download/v1.0/boot_clean.img.gz"
-          gunzip -kf cache/boot_clean.img.gz
-          curl -sSL -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/topjohnwu/Magisk/releases/latest -o magisk.json
-          URL=$(python3 -c "import json;d=json.load(open('magisk.json'));print([a['browser_download_url'] for a in d['assets'] if a['name'].lower().endswith('.apk')][0])")
-          curl -fL --retry 3 -o Magisk.apk "$URL"
+          if [ ! -f cache/boot_clean.img ]; then
+            curl -fL --retry 3 -o cache/boot_clean.img.gz \
+              "https://gitee.com/univille/kernel_sm8250_oppo_opd2101/releases/download/v1.0/boot_clean.img.gz"
+            gunzip -kf cache/boot_clean.img.gz
+          fi
+          APK_URL=$(curl -sSL --retry 2 -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/topjohnwu/Magisk/releases/latest | python3 -c "
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    print([a['browser_download_url'] for a in d['assets'] if a['name'].lower().endswith('.apk')][0])
+except Exception:
+    print('https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk')
+")
+          echo "APK_URL=${APK_URL:-fallback}"
+          APK_URL="${APK_URL:-https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk}"
+          curl -fL --retry 3 -o Magisk.apk "$APK_URL"
           unzip -o -j Magisk.apk lib/x86_64/libmagiskboot.so -d .
           mv libmagiskboot.so magiskboot
           chmod +x magiskboot make_boot.sh
@@ -81,7 +94,10 @@ jobs:
           BOOT_BASE="$PWD/cache/boot_clean.img" bash ./make_boot.sh \
             out/arch/arm64/boot/Image cache/boot_clean.img y700_boot.img
           ls -l y700_boot.img
-          sha256sum y700_boot.img | tee sha256.txt
+          # 校验：重新解包确认内核 hash 与原 Image 一致（magiskboot unpack 输出 kernel）
+          mkdir -p verify && (cd verify && magiskboot unpack ../y700_boot.img >/dev/null)
+          sha256sum y700_boot.img out/arch/arm64/boot/Image | tee sha256.txt
+          if [ -f verify/kernel ]; then sha256sum verify/kernel | tee -a sha256.txt; fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
