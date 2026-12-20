@@ -1,0 +1,110 @@
+name: build-y700-kernel
+
+on:
+  push:
+    branches: [ ci-build ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: y700-ci
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            gcc-13-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            make bc bison flex libssl-dev libelf-dev python3 perl cpio kmod \
+            zip unzip xz-utils lz4 zstd curl ca-certificates openssl
+          CC=$(command -v aarch64-linux-gnu-gcc-13 || command -v aarch64-linux-gnu-gcc)
+          echo "CC=$CC"
+          "$CC" --version | head -1
+
+      - name: Stage kernel config and firmware
+        run: |
+          set -e
+          mkdir -p out
+          cp ci/kernel.config out/.config
+          FW=/home/jean/y700_work/fw_for_build
+          sudo mkdir -p "$FW/wlan"
+          sudo cp ci/fw/novatek_ts_fw.bin "$FW/"
+          sudo cp ci/fw/novatek_ts_mp.bin "$FW/"
+          sudo cp ci/fw/wlan/WCNSS_qcom_cfg.ini "$FW/wlan/"
+          ls -lR "$FW"
+
+      - name: Configure (olddefconfig)
+        run: |
+          set -e
+          CC=$(command -v aarch64-linux-gnu-gcc-13 || command -v aarch64-linux-gnu-gcc)
+          make O=out ARCH=arm64 CC="$CC" CROSS_COMPILE=aarch64-linux-gnu- \
+            KCFLAGS='-Wno-error' olddefconfig
+          grep -E 'CONFIG_EXTRA_FIRMWARE|CONFIG_CC_IS_|CONFIG_LOCALVERSION|CONFIG_INIT_STACK' out/.config | head -20
+
+      - name: Build kernel Image
+        run: |
+          set -e
+          CC=$(command -v aarch64-linux-gnu-gcc-13 || command -v aarch64-linux-gnu-gcc)
+          make O=out ARCH=arm64 CC="$CC" CROSS_COMPILE=aarch64-linux-gnu- \
+            KCFLAGS='-Wno-error' -j3 Image
+          ls -l out/arch/arm64/boot/Image
+          strings out/arch/arm64/boot/Image | grep -m1 'Linux version'
+
+      - name: Package boot.img
+        run: |
+          set -e
+          mkdir -p cache
+          curl -fL --retry 3 -o cache/boot_clean.img.gz \
+            "https://gitee.com/univille/kernel_sm8250_oppo_opd2101/releases/download/v1.0/boot_clean.img.gz"
+          gunzip -kf cache/boot_clean.img.gz
+          curl -sSL -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/topjohnwu/Magisk/releases/latest -o magisk.json
+          URL=$(python3 -c "import json;d=json.load(open('magisk.json'));print([a['browser_download_url'] for a in d['assets'] if a['name'].lower().endswith('.apk')][0])")
+          curl -fL --retry 3 -o Magisk.apk "$URL"
+          unzip -o -j Magisk.apk lib/x86_64/libmagiskboot.so -d .
+          mv libmagiskboot.so magiskboot
+          chmod +x magiskboot make_boot.sh
+          export PATH="$PWD:$PATH"
+          BOOT_BASE="$PWD/cache/boot_clean.img" bash ./make_boot.sh \
+            out/arch/arm64/boot/Image cache/boot_clean.img y700_boot.img
+          ls -l y700_boot.img
+          sha256sum y700_boot.img | tee sha256.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: y700-boot-6550
+          path: |
+            y700_boot.img
+            sha256.txt
+            out/arch/arm64/boot/Image
+          if-no-files-found: error
+
+      - name: Publish boot.img to ci-artifacts branch
+        run: |
+          set -e
+          cp y700_boot.img /tmp/y700_boot.img
+          cp sha256.txt /tmp/sha256.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ci-artifacts
+          git rm -rf --cached . >/dev/null 2>&1 || true
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp /tmp/y700_boot.img ./y700_boot.img
+          cp /tmp/sha256.txt ./sha256.txt
+          git add -f y700_boot.img sha256.txt
+          git commit -m "CI boot ${GITHUB_RUN_NUMBER}"
+          git push -f origin HEAD:refs/heads/ci-artifacts
