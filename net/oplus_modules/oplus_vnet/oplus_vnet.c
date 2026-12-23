@@ -314,7 +314,7 @@ static netdev_tx_t ovnet_xmit(struct sk_buff *skb, struct net_device *dev)
 	}
 	iph = ip_hdr(skb);
 
-	org_dev = private->bind_dev;
+	org_dev = READ_ONCE(private->bind_dev);
 	if (!org_dev) {
 		dev_kfree_skb(skb);
 		dev->stats.tx_dropped++;
@@ -375,15 +375,18 @@ static int ovnet_register_dev(struct net_device *dev, u32 ifindex)
 		return -1;
 	}
 
-	rcu_read_lock();
-	bind_dev = dev_get_by_index_rcu(net, ifindex);
-	if(!bind_dev) {
-		rcu_read_unlock();
+	/* nf_register_net_hook() takes mutexes and allocates with GFP_KERNEL:
+	 * it must NOT be called under rcu_read_lock() (preemption disabled on
+	 * this PREEMPT=y kernel -> "scheduling while atomic" / RCU stalls).
+	 */
+	bind_dev = dev_get_by_index(net, ifindex);
+	if (!bind_dev) {
 		logk("get dev failed!");
 		return -1;
 	}
 
 	logk("register_dev_ingress enter %s -> %s", dev->name, bind_dev->name);
+	memset(&private->nf_ops, 0, sizeof(private->nf_ops));
 	private->nf_ops.dev = bind_dev;
 	private->nf_ops.hook = ovnet_dev_ingress_hook;
 	private->nf_ops.pf = NFPROTO_NETDEV;
@@ -391,14 +394,15 @@ static int ovnet_register_dev(struct net_device *dev, u32 ifindex)
 	private->nf_ops.priority = NF_IP_PRI_FILTER + 1;
 
 	ret = nf_register_net_hook(&init_net, &private->nf_ops);
-	if(ret) {
+	if (ret) {
 		logk("nf_register_net_hook failed! %d ", ret);
+		memset(&private->nf_ops, 0, sizeof(private->nf_ops));
+		dev_put(bind_dev);
 	} else {
 		logk("nf_register_net_hook succ");
-		dev_hold(bind_dev);
+		/* dev_get_by_index() already returned a ref for bind_dev */
 		private->bind_dev = bind_dev;
 	}
-	rcu_read_unlock();
 
 	return ret;
 }
@@ -407,16 +411,17 @@ static int ovnet_register_dev(struct net_device *dev, u32 ifindex)
 static int ovnet_unregister_dev(struct net_device *dev)
 {
 	struct ovnet_dev_private *private = netdev_priv(dev);
+	struct net_device *bind_dev;
 
 	logk("ovnet_unregister_dev .... %s, bind if %u", dev->name, private->bind_if);
-	if (private->bind_dev) {
-		logk("unregister net hook! %s", private->bind_dev->name);
-		rcu_read_lock();
+	bind_dev = private->bind_dev;
+	if (bind_dev) {
+		logk("unregister net hook! %s", bind_dev->name);
+		/* may sleep (mutex + call_rcu): called from rtnl handlers only */
 		nf_unregister_net_hook(&init_net, &private->nf_ops);
-		memset(&private->nf_ops, 0, sizeof(private->nf_ops));
-		dev_put(private->bind_dev);
 		private->bind_dev = NULL;
-		rcu_read_unlock();
+		memset(&private->nf_ops, 0, sizeof(private->nf_ops));
+		dev_put(bind_dev);
 	} else {
 		logk("bind_dev is null!");
 	}
@@ -485,6 +490,11 @@ static int ovnet_newlink(struct net *src_net, struct net_device *dev, struct nla
 	}
 	logk("register_netdevice succ!");
 
+	if (data[IFLA_OVNET_PEER]) {
+		private->peer_ip = nla_get_u32(data[IFLA_OVNET_PEER]);
+		logk("recv peer addr %u", private->peer_ip);
+	}
+
 	logk("ovnet_newlink check data %d", dev->ifindex);
 	if (data[IFLA_OVNET_BIND]) {
 		private->bind_if = nla_get_u32(data[IFLA_OVNET_BIND]);
@@ -497,11 +507,6 @@ static int ovnet_newlink(struct net *src_net, struct net_device *dev, struct nla
 		}
 		ret = update_ovnet_org_if(private->bind_if, dev->ifindex);
 		logk("update_ovnet_org_if return ret");
-	}
-
-	if (data[IFLA_OVNET_PEER]) {
-		private->peer_ip = nla_get_u32(data[IFLA_OVNET_PEER]);
-		logk("recv peer addr %u", private->peer_ip);
 	}
 
 	return 0;
@@ -517,24 +522,31 @@ static int ovnet_changelink(struct net_device *dev, struct nlattr *tb[], struct 
 		return 0;
 	}
 
+	/* parse peer first so the ingress hook never sees a stale peer_ip */
+	if (data[IFLA_OVNET_PEER]) {
+		private->peer_ip = nla_get_u32(data[IFLA_OVNET_PEER]);
+		logk("recv peer addr %u", private->peer_ip);
+	}
+
 	if (data[IFLA_OVNET_BIND]) {
 		u32 bind_if = nla_get_u32(data[IFLA_OVNET_BIND]);
 		if (bind_if != private->bind_if) {
+			int err = 0;
+
 			logk("change bind if %u -> %u", private->bind_if, bind_if);
 			ovnet_unregister_dev(dev);
 			private->bind_if = bind_if;
 			if (private->bind_if != 0) {
-				ovnet_register_dev(dev, private->bind_if);
+				err = ovnet_register_dev(dev, private->bind_if);
+				if (err) {
+					logk("change bind if %u failed! %d", bind_if, err);
+					return err;
+				}
 				update_ovnet_org_if(private->bind_if, dev->ifindex);
 			} else {
 				del_if_map_by_ovnet(dev->ifindex);
 			}
 		}
-	}
-
-	if (data[IFLA_OVNET_PEER]) {
-		private->peer_ip = nla_get_u32(data[IFLA_OVNET_PEER]);
-		logk("recv peer addr %u", private->peer_ip);
 	}
 
 	return 0;
