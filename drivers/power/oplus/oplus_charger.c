@@ -4921,7 +4921,8 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	}
 	rc = of_property_read_u32(node, "qcom,temp_normal_vfloat_mv", &chip->limits.temp_normal_vfloat_mv);
 	if (rc < 0) {
-		chip->limits.temp_normal_vfloat_mv = 4320;
+		/* Y700: stock battery profile max-voltage-uv = 4480mV (DT has no OPPO vfloat props) */
+		chip->limits.temp_normal_vfloat_mv = 4480;
 	}
 	rc = of_property_read_u32(node, "qcom,pd_temp_normal_fastchg_current_ma",
 				  &chip->limits.pd_temp_normal_fastchg_current_ma);
@@ -5140,7 +5141,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	/*non standard battery*/
 	rc = of_property_read_u32(node, "qcom,non_standard_vfloat_mv", &chip->limits.non_standard_vfloat_mv);
 	if (rc < 0) {
-		chip->limits.non_standard_vfloat_mv = -EINVAL;
+		chip->limits.non_standard_vfloat_mv = 4480;
 	}
 	rc = of_property_read_u32(node, "qcom,non_standard_fastchg_current_ma",
 				  &chip->limits.non_standard_fastchg_current_ma);
@@ -5170,7 +5171,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	rc = of_property_read_u32(node, "qcom,non_standard_vfloat_sw_limit",
 				  &chip->limits.non_standard_vfloat_sw_limit);
 	if (rc < 0) {
-		chip->limits.non_standard_vfloat_sw_limit = 3960;
+		chip->limits.non_standard_vfloat_sw_limit = 4460;
 	}
 	rc = of_property_read_u32(node, "qcom,cold_vfloat_sw_limit", &chip->limits.cold_vfloat_sw_limit);
 	if (rc < 0) {
@@ -5190,7 +5191,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	}
 	rc = of_property_read_u32(node, "qcom,normal_vfloat_sw_limit", &chip->limits.normal_vfloat_sw_limit);
 	if (rc < 0) {
-		chip->limits.normal_vfloat_sw_limit = 4330;
+		chip->limits.normal_vfloat_sw_limit = 4460;
 	}
 	rc = of_property_read_u32(node, "qcom,warm_vfloat_sw_limit", &chip->limits.warm_vfloat_sw_limit);
 	if (rc < 0) {
@@ -5202,7 +5203,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	rc = of_property_read_u32(node, "qcom,non_standard_vfloat_over_sw_limit",
 				  &chip->limits.non_standard_vfloat_over_sw_limit);
 	if (rc < 0) {
-		chip->limits.non_standard_vfloat_over_sw_limit = 3980;
+		chip->limits.non_standard_vfloat_over_sw_limit = 4485;
 	}
 	rc = of_property_read_u32(node, "qcom,cold_vfloat_over_sw_limit", &chip->limits.cold_vfloat_over_sw_limit);
 	if (rc < 0) {
@@ -5224,7 +5225,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	}
 	rc = of_property_read_u32(node, "qcom,normal_vfloat_over_sw_limit", &chip->limits.normal_vfloat_over_sw_limit);
 	if (rc < 0) {
-		chip->limits.normal_vfloat_over_sw_limit = 4390;
+		chip->limits.normal_vfloat_over_sw_limit = 4485;
 	}
 	rc = of_property_read_u32(node, "qcom,warm_vfloat_over_sw_limit", &chip->limits.warm_vfloat_over_sw_limit);
 	if (rc < 0) {
@@ -5376,7 +5377,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	}
 	rc = of_property_read_u32(node, "qcom,ffc_normal_vfloat_sw_limit", &chip->limits.ffc1_normal_vfloat_sw_limit);
 	if (rc < 0) {
-		chip->limits.ffc1_normal_vfloat_sw_limit = 4450;
+		chip->limits.ffc1_normal_vfloat_sw_limit = 4460;
 	}
 	rc = of_property_read_u32(node, "qcom,ffc_warm_vfloat_sw_limit", &chip->limits.ffc1_warm_vfloat_sw_limit);
 	if (rc < 0) {
@@ -5392,7 +5393,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	}
 	rc = of_property_read_u32(node, "qcom,ffc_temp_normal_vfloat_mv", &chip->limits.ffc_temp_normal_vfloat_mv);
 	if (rc < 0) {
-		chip->limits.ffc_temp_normal_vfloat_mv = 4500;
+		chip->limits.ffc_temp_normal_vfloat_mv = 4480;
 	}
 	rc = of_property_read_u32(node, "qcom,ffc1_temp_normal_vfloat_mv", &chip->limits.ffc1_temp_normal_vfloat_mv);
 	if (rc < 0) {
@@ -5405,7 +5406,7 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	rc = of_property_read_u32(node, "qcom,ffc_normal_vfloat_over_sw_limit",
 				  &chip->limits.ffc_normal_vfloat_over_sw_limit);
 	if (rc < 0) {
-		chip->limits.ffc_normal_vfloat_over_sw_limit = 4500;
+		chip->limits.ffc_normal_vfloat_over_sw_limit = 4485;
 	}
 	rc = of_property_read_u32(node, "qcom,ffc1_normal_vfloat_over_sw_limit",
 				  &chip->limits.ffc1_normal_vfloat_over_sw_limit);
@@ -5467,17 +5468,17 @@ int oplus_chg_parse_charger_dt(struct oplus_chg_chip *chip)
 	rc = of_property_read_u32(node, "qcom,default_normal_vfloat_sw_limit",
 				  &chip->limits.default_normal_vfloat_sw_limit);
 	if (rc < 0) {
-		chip->limits.default_normal_vfloat_sw_limit = 4350;
+		chip->limits.default_normal_vfloat_sw_limit = 4460;
 	}
 	rc = of_property_read_u32(node, "qcom,default_temp_normal_vfloat_mv",
 				  &chip->limits.default_temp_normal_vfloat_mv);
 	if (rc < 0) {
-		chip->limits.default_temp_normal_vfloat_mv = 4370;
+		chip->limits.default_temp_normal_vfloat_mv = 4480;
 	}
 	rc = of_property_read_u32(node, "qcom,default_normal_vfloat_over_sw_limit",
 				  &chip->limits.default_normal_vfloat_over_sw_limit);
 	if (rc < 0) {
-		chip->limits.default_normal_vfloat_over_sw_limit = 4373;
+		chip->limits.default_normal_vfloat_over_sw_limit = 4485;
 	}
 
 	charger_xlog_printk(CHG_LOG_CRTI, "default_iterm_ma = %d, \
