@@ -8807,6 +8807,92 @@ bool oplus_check_afi_update_condition(void)
 }
 
 #define RETRY_COUNTS 60
+#ifdef OPLUS_FEATURE_CHG_BASIC
+/*
+ * Y700 PD+charge-pump SOC compensation.
+ *
+ * The SMB1398 div2 charge pump feeds the pack on the battery side of the FG
+ * sense resistor, so while the pump delivers ~8A the FG coulomb counter only
+ * sees system load (~-0.6A): FG SOC slowly FALLS during PD fast charging even
+ * though the pack is charging fast. bq27541 measures the true pack current.
+ *
+ * Run from oplus_chg_get_battery_data() (process context of the charging
+ * workqueue, same context that already reads the gauge/psy). While CP is
+ * enabled integrate (bq27541 current - FG current) and add the resulting
+ * offset to chip->soc. The offset persists after CP stops so it keeps
+ * compensating the FG counter drift rather than double counting.
+ */
+static s64 y700_cp_comp_uah;
+static s64 y700_cp_comp_last_ns;
+
+static void y700_cp_soc_compensate(struct oplus_chg_chip *chip)
+{
+	static struct power_supply *cp_psy;
+	static struct power_supply *bq_psy;
+	static struct power_supply *bms_psy;
+	union power_supply_propval pval = {0, };
+	s64 now_ns, dt_ns, cap_uah;
+	int bq_ua, fg_ua, rc, comp, ns;
+	bool cp_en = false;
+
+	if (!chip)
+		return;
+	if (!cp_psy)
+		cp_psy = power_supply_get_by_name("charge_pump_master");
+	if (cp_psy) {
+		pval.intval = 0;
+		rc = power_supply_get_property(cp_psy,
+				POWER_SUPPLY_PROP_CP_ENABLE, &pval);
+		if (rc == 0 && pval.intval)
+			cp_en = true;
+	}
+	now_ns = ktime_to_ns(ktime_get_boottime());
+	if (!cp_en || !chip->charger_exist || !y700_cp_comp_last_ns) {
+		y700_cp_comp_last_ns = now_ns;
+		goto apply;
+	}
+	dt_ns = now_ns - y700_cp_comp_last_ns;
+	y700_cp_comp_last_ns = now_ns;
+	if (dt_ns > 30LL * 1000000000LL)
+		dt_ns = 30LL * 1000000000LL;
+	if (dt_ns <= 0)
+		goto apply;
+	if (!bq_psy)
+		bq_psy = power_supply_get_by_name("bq27541-0");
+	if (!bq_psy)
+		goto apply;
+	pval.intval = 0;
+	rc = power_supply_get_property(bq_psy, POWER_SUPPLY_PROP_CURRENT_NOW, &pval);
+	if (rc < 0)
+		goto apply;
+	bq_ua = pval.intval;
+	/* bms/current_now is the FG raw current in uA, positive = discharge */
+	if (!bms_psy)
+		bms_psy = power_supply_get_by_name("bms");
+	if (!bms_psy)
+		goto apply;
+	pval.intval = 0;
+	rc = power_supply_get_property(bms_psy, POWER_SUPPLY_PROP_CURRENT_NOW, &pval);
+	if (rc < 0)
+		goto apply;
+	fg_ua = -pval.intval;
+	if (bq_ua < -15000000 || bq_ua > 15000000)
+		goto apply;
+	y700_cp_comp_uah += ((s64)(bq_ua - fg_ua) * dt_ns) / 3600000000000LL;
+apply:
+	if (!y700_cp_comp_uah || chip->batt_fcc <= 0 || chip->soc < 0 || chip->soc > 100)
+		return;
+	cap_uah = (s64)chip->batt_fcc * 1000;
+	comp = (int)((y700_cp_comp_uah * 100 + cap_uah / 2) / cap_uah);
+	ns = chip->soc + comp;
+	if (ns > 100)
+		ns = 100;
+	if (ns < 0)
+		ns = 0;
+	chip->soc = ns;
+}
+#endif
+
 static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 {
 	static int ui_soc_cp_flag = 0;
@@ -8987,6 +9073,9 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 		chip->ibus = -1;
 	}
 
+#ifdef OPLUS_FEATURE_CHG_BASIC
+	y700_cp_soc_compensate(chip);
+#endif
 	if (!chip->is_gauge_ready && chip->soc >= 0 && chip->soc <= OPLUS_FULL_SOC)
 		chip->is_gauge_ready = true;
 
